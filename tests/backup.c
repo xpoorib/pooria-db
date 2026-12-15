@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d %s (%s)\n",__FILE__,__LINE__,#x,e.msg); return 1; } } while (0)
 int main(void) {
   char src[]="/tmp/pdb-src-XXXXXX", dst[]="/tmp/pdb-dst-XXXXXX", wal[128];
@@ -11,6 +12,9 @@ int main(void) {
   unlink(src);
   pdb_db *db=pdb_create(src,0,&e); CHECK(db);
   CHECK(pdb_exec(db,"CREATE TABLE t (id Int); INSERT INTO t VALUES (42);",&e)==0);
+  unlink(dst);
+  CHECK(pdb_backup(src,dst,&e)!=0 && e.code==PDB_ERR_BUSY);
+  b=creat(dst,0600); CHECK(b>=0); close(b);
   pdb_close(db);
   CHECK(pdb_backup(src,dst,&e)!=0); /* existing destination never overwritten */
   FILE *f=fopen(dst,"rb"); CHECK(f); CHECK(fgetc(f)==EOF); fclose(f);

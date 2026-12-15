@@ -27,14 +27,19 @@ of each transaction; a version 1 WAL with pending frames is rejected rather
 than replayed because its commit boundaries are ambiguous. Preserve the files
 and use a previous compatible version to recover such a WAL before upgrading. Durability and ACID guarantees have **not** been established.
 
-Embedded handles are not thread-safe and concurrent processes using the same
-file are not coordinated; use a single process/handle. The TCP server uses a
+Embedded handles are not thread-safe. Opens use a nonblocking exclusive
+advisory `flock` on the database file for the lifetime of a handle, including
+read-only handles; cooperating concurrent opens return `PDB_ERR_BUSY`. This is
+not a complete multi-process protocol: non-cooperating programs, path aliases,
+file replacement, creation races, and filesystems
+with unsuitable lock semantics can bypass the protection. Use one process and
+one handle, and do not access the file concurrently. The TCP server uses a
 mutex to serialize its own clients and holds it over explicit transactions.
 This does not coordinate external embedded users. A writable open is required
 to recover a pending WAL.
 
 `pdb verify FILE` performs structural checks; `pdb backup SRC DST` creates a
-copy after opening/checkpointing the source. The destination and its `-wal`
+copy while holding the source lock after checkpointing. The destination and its `-wal`
 sidecar must not already exist. Backup uses an exclusive temporary file and
 atomically creates the destination without replacing an existing file; it does
 not fsync the destination directory and is not crash-tested. Neither replaces independent
@@ -52,12 +57,13 @@ shell accumulates input until a semicolon and is not a full SQL-aware editor.
 `pdb serve FILE --host 127.0.0.1 --port 7321` runs a threaded server. Users
 can be added using `pdb user add FILE NAME PASSWORD read|write|admin` while the
 server is stopped. Passwords passed on the command line may be visible to
-other local users. With no users configured the server allows full access
-without authentication. The protocol has **no encryption**, transmits
+other local users. The server refuses to start without a configured user and accepts only IPv4
+loopback bind addresses. It limits active connections to 64 and uses a
+30-second socket I/O timeout. The protocol has **no encryption**, transmits
 passwords in cleartext, and its password hashing and authorization have not
 been security audited. Restrict access to trusted local development only.
-There is no TLS, account lockout, hostname resolution, or safe multi-process
-locking. Stop all other database users before opening the server.
+There is no TLS, account lockout, hostname resolution, or complete multi-process
+coordination. Stop all other database users before opening the server.
 
 The line-oriented protocol accepts `AUTH user password`, `PING`, `QUIT`, and
 `SQL length` followed by exactly that many SQL bytes. Use the experimental

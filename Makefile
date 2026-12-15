@@ -44,10 +44,14 @@ $(BUILD)/server_test: tests/server.c $(LIB)
 $(BUILD)/backup_test: tests/backup.c $(LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/backup.c $(LIB) $(LDLIBS)
 
-test: smoke $(TESTBIN) $(BUILD)/server_test $(BUILD)/backup_test
+$(BUILD)/locking_test: tests/locking.c $(LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/locking.c $(LIB) $(LDLIBS)
+
+test: smoke $(TESTBIN) $(BUILD)/server_test $(BUILD)/backup_test $(BUILD)/locking_test
 	$(TESTBIN)
 	$(BUILD)/server_test
 	$(BUILD)/backup_test
+	$(BUILD)/locking_test
 
 bench: $(BENCHBIN)
 	$(BENCHBIN)

@@ -111,7 +111,9 @@ typedef struct pdb_db pdb_db;
 pdb_db *pdb_create(const char *path, unsigned page_size, pdb_error *err);
 
 /* Open an existing database. flags: PDB_OPEN_READ | PDB_OPEN_WRITE |
- * PDB_OPEN_CREATE (create when missing). */
+ * PDB_OPEN_CREATE (create when missing). Takes an exclusive nonblocking
+ * advisory file lock for the handle lifetime; competing cooperating opens
+ * return PDB_ERR_BUSY. The handle itself is not thread-safe. */
 pdb_db *pdb_open(const char *path, int flags, pdb_error *err);
 
 /* Flush (checkpoint), close and free the handle. NULL is a no-op. */
@@ -187,6 +189,8 @@ void pdb_last_error(const pdb_db *db, pdb_error *err);
 /* ---- server / client (TCP) -------------------------------------------- */
 typedef struct pdb_server pdb_server;
 
+/* Experimental: requires configured users; binds only IPv4 loopback.
+ * The protocol is plaintext and is not suitable for untrusted clients. */
 pdb_server *pdb_server_create(pdb_db *db, const char *host, int port,
                               pdb_error *err);
 /* Blocks until pdb_server_stop is called from another thread. */

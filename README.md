@@ -25,4 +25,4 @@ build/pdb verify example.pdb
 link with `-lm -lpthread`. See [docs/usage.md](docs/usage.md) for SQL,
 transactions, CLI and network limitations. Do not expose the experimental TCP
 server to an untrusted network. It has no TLS, transmits passwords in plaintext,
-and allows unrestricted access when there are no configured users.
+and is restricted to authenticated local use.

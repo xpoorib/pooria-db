@@ -26,10 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define PDB_SRV_BACKLOG 16
 #define PDB_SRV_LOCK_MS 5000
+#define PDB_SRV_MAX_CONNECTIONS 64
+#define PDB_SRV_IO_TIMEOUT_SECONDS 30
 
 struct pdb_server {
   pdb_db *db;
@@ -78,12 +81,13 @@ static int send_fmt(int fd, const char *fmt, ...) {
 /* read one '\n'-terminated line (without the newline), max cap-1 */
 static int recv_line(int fd, char *buf, int cap) {
   int n = 0;
-  while (n < cap - 1) {
+  for (;;) {
     char c;
     ssize_t r = recv(fd, &c, 1, 0);
     if (r <= 0) return -1;
     if (c == '\n') break;
     if (c == '\r') continue;
+    if (c == '\0' || n == cap - 1) return -1;
     buf[n++] = c;
   }
   buf[n] = 0;
@@ -209,6 +213,12 @@ static void handle_sql(Conn *c, const char *sql, int len) {
   pdb_error err;
   pdb_err_clear(&err);
 
+  if (!c->authed) {
+    pdb_err_set(&err, PDB_ERR_AUTH, "authentication required");
+    send_err(c->fd, &err);
+    return;
+  }
+
   /* classify for permissions */
   Node **stmts = NULL;
   int count = 0;
@@ -223,12 +233,7 @@ static void handle_sql(Conn *c, const char *sql, int len) {
   int is_txend = stmts[0]->kind == S_COMMIT || stmts[0]->kind == S_ROLLBACK;
   pdb_ast_free(stmts, count);
 
-  if (c->srv->nusers > 0 && !c->authed) {
-    pdb_err_set(&err, PDB_ERR_AUTH, "authentication required");
-    send_err(c->fd, &err);
-    return;
-  }
-  if (c->srv->nusers > 0 && c->role < needed_role(kind)) {
+  if (c->role < needed_role(kind)) {
     pdb_err_set(&err, PDB_ERR_PERM, "permission denied for this statement");
     send_err(c->fd, &err);
     return;
@@ -284,18 +289,19 @@ static void *conn_main(void *arg) {
       send_str(c->fd, "BYE\n");
       break;
     } else if (strncmp(line, "AUTH ", 5) == 0) {
-      c->authed = 0;
-      c->role = 0;
-      char user[256], pass[256];
-      user[0] = pass[0] = 0;
-      sscanf(line + 5, "%255s %255s", user, pass);
       pdb_error err;
       pdb_err_clear(&err);
-      if (srv->nusers == 0) {
-        /* dev mode: no users configured; auth is a no-op success */
-        c->authed = 1;
-        c->role = PDB_ROLE_ADMIN;
-        send_str(c->fd, "OK\n");
+      if (c->lock_held) {
+        pdb_err_set(&err, PDB_ERR_TX, "cannot authenticate during a transaction");
+        send_err(c->fd, &err);
+        continue;
+      }
+      c->authed = 0;
+      c->role = 0;
+      char user[256], pass[256], extra;
+      if (sscanf(line + 5, "%255s %255s %c", user, pass, &extra) != 2) {
+        pdb_err_set(&err, PDB_ERR_AUTH, "invalid credentials");
+        send_err(c->fd, &err);
         continue;
       }
       int already_locked = c->lock_held;
@@ -317,17 +323,25 @@ static void *conn_main(void *arg) {
         send_err(c->fd, &err);
       }
     } else if (strncmp(line, "SQL ", 4) == 0) {
-      int len = atoi(line + 4);
-      if (len < 0 || len > 8 * 1024 * 1024) {
+      char *end = NULL;
+      errno = 0;
+      long parsed_len = strtol(line + 4, &end, 10);
+      if (errno || end == line + 4 || *end || parsed_len < 1 ||
+          parsed_len > 8 * 1024 * 1024) {
         pdb_error err;
         pdb_err_set(&err, PDB_ERR_ARG, "bad request length");
         send_err(c->fd, &err);
         break;
       }
+      int len = (int)parsed_len;
       char *sql = (char *)malloc((size_t)len + 1);
       if (!sql) break;
       if (recv_n(c->fd, sql, len) != 0) { free(sql); break; }
       sql[len] = 0;
+      if (memchr(sql, 0, (size_t)len)) {
+        free(sql);
+        break;
+      }
       handle_sql(c, sql, len);
       free(sql);
     } else {
@@ -359,6 +373,17 @@ pdb_server *pdb_server_create(pdb_db *db, const char *host, int port,
     pdb_err_set(err, PDB_ERR_ARG, "bad server arguments");
     return NULL;
   }
+  if (pdb_catalog_count_users(db) == 0) {
+    pdb_err_set(err, PDB_ERR_AUTH, "server requires at least one configured user");
+    return NULL;
+  }
+  struct in_addr requested;
+  const char *bind_host = host && host[0] ? host : "127.0.0.1";
+  if (inet_pton(AF_INET, bind_host, &requested) != 1 ||
+      (ntohl(requested.s_addr) >> 24) != 127) {
+    pdb_err_set(err, PDB_ERR_PERM, "server permits only IPv4 loopback addresses");
+    return NULL;
+  }
   pdb_server *s = (pdb_server *)calloc(1, sizeof(pdb_server));
   if (!s) { pdb_err_set(err, PDB_ERR_IO, "out of memory"); return NULL; }
   s->db = db;
@@ -376,17 +401,11 @@ pdb_server *pdb_server_create(pdb_db *db, const char *host, int port,
   memset(&sa, 0, sizeof(sa));
   sa.sin_family = AF_INET;
   sa.sin_port = htons((uint16_t)port);
-  if (!host || !host[0] || strcmp(host, "0.0.0.0") == 0)
-    sa.sin_addr.s_addr = htonl(INADDR_ANY);
-  else if (inet_pton(AF_INET, host, &sa.sin_addr) != 1)
-    goto fail;
+  sa.sin_addr = requested;
   if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) goto fail;
   if (listen(fd, PDB_SRV_BACKLOG) != 0) goto fail;
   s->lfd = fd;
   s->nusers = pdb_catalog_count_users(db);
-  if (s->nusers == 0)
-    fprintf(stderr, "pdb server: no users configured — dev mode "
-            "(no authentication, full access)\n");
   return s;
 
 fail:
@@ -418,15 +437,20 @@ int pdb_server_run(pdb_server *srv, pdb_error *err) {
     if (!c) { close(cfd); continue; }
     c->srv = srv;
     c->fd = cfd;
-    c->authed = (srv->nusers == 0);
-    c->role = PDB_ROLE_ADMIN;
+    c->authed = 0;
+    c->role = 0;
+    struct timeval timeout = {PDB_SRV_IO_TIMEOUT_SECONDS, 0};
+    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
     pthread_mutex_lock(&srv->tlock);
-    if (srv->stopping) {
+    if (srv->stopping || srv->nconns >= PDB_SRV_MAX_CONNECTIONS) {
+      int stopping = srv->stopping;
       pthread_mutex_unlock(&srv->tlock);
       close(cfd);
       free(c);
-      break;
+      if (stopping) break;
+      continue;
     }
     pthread_t th;
     c->next = srv->conns;

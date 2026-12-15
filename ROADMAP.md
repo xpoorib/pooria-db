@@ -20,7 +20,9 @@ exist; it is not a claim of production readiness or exhaustive verification.
       and verified isolation and durability guarantees.
 - [ ] Secure server design: encryption, strong password storage, robust protocol
       handling, authorization review and security audit.
-- [ ] Multi-process coordination, production-quality backup validation, and
+- [ ] Complete multi-process coordination (advisory exclusive open locks are
+      implemented but do not cover path replacement or creation races),
+      production-quality backup validation, and
       performance benchmarking under representative workloads.
 - [ ] Complete architecture, file-format, SQL and API reference documentation.
 
