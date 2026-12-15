@@ -822,38 +822,27 @@ int pdb_backup(const char *src, const char *dst, pdb_error *err) {
   }
   free(dst_wal);
   pdb_db *db = pdb_open(src, PDB_OPEN_READ | PDB_OPEN_WRITE, err);
-  if (!db) {
-    /* a read-only open may work when no recovery is pending */
-    db = pdb_open(src, PDB_OPEN_READ, err);
-    if (!db) return -1;
-  }
-  /* apply any WAL frames so the file alone is consistent */
+  if (!db) return -1;
+  /* Keep the exclusive handle lock from checkpoint through publication. */
   if (pdb_checkpoint(db, err) != 0) {
     pdb_close(db);
     return -1;
   }
-  pdb_close(db);
-  struct stat st;
-
-  int in = open(src, O_RDONLY);
-  if (in < 0) {
-    pdb_err_set(err, PDB_ERR_IO, "cannot open '%s': %s", src, strerror(errno));
-    return -1;
-  }
-  if (fstat(in, &st) != 0) {
-    pdb_err_set(err, PDB_ERR_IO, "stat failed: %s", strerror(errno));
-    close(in);
+  int in = db->fd;
+  if (lseek(in, 0, SEEK_SET) < 0) {
+    pdb_err_set(err, PDB_ERR_IO, "backup seek failed: %s", strerror(errno));
+    pdb_close(db);
     return -1;
   }
   size_t tmplen = strlen(dst) + 12;
   char *tmp = (char *)malloc(tmplen);
-  if (!tmp) { close(in); pdb_err_set(err, PDB_ERR_IO, "out of memory"); return -1; }
+  if (!tmp) { pdb_close(db); pdb_err_set(err, PDB_ERR_IO, "out of memory"); return -1; }
   snprintf(tmp, tmplen, "%s.tmp.XXXXXX", dst);
   int out = mkstemp(tmp);
   if (out < 0) {
     pdb_err_set(err, PDB_ERR_IO, "cannot create '%s': %s", tmp,
                 strerror(errno));
-    free(tmp); close(in);
+    free(tmp); pdb_close(db);
     return -1;
   }
   char buf[65536];
@@ -862,11 +851,11 @@ int pdb_backup(const char *src, const char *dst, pdb_error *err) {
     ssize_t off = 0;
     while (off < r) {
       ssize_t w = write(out, buf + off, (size_t)(r - off));
-      if (w < 0) {
-        if (errno == EINTR) continue;
+      if (w <= 0) {
+        if (w < 0 && errno == EINTR) continue;
         pdb_err_set(err, PDB_ERR_IO, "backup write failed: %s",
                     strerror(errno));
-        close(in); close(out); unlink(tmp); free(tmp);
+        pdb_close(db); close(out); unlink(tmp); free(tmp);
         return -1;
       }
       off += w;
@@ -874,27 +863,27 @@ int pdb_backup(const char *src, const char *dst, pdb_error *err) {
   }
   if (r < 0) {
     pdb_err_set(err, PDB_ERR_IO, "backup read failed: %s", strerror(errno));
-    close(in); close(out); unlink(tmp); free(tmp);
+    pdb_close(db); close(out); unlink(tmp); free(tmp);
     return -1;
   }
   if (fsync(out) != 0) {
     pdb_err_set(err, PDB_ERR_IO, "backup fsync failed: %s", strerror(errno));
-    close(in); close(out); unlink(tmp); free(tmp); return -1;
+    pdb_close(db); close(out); unlink(tmp); free(tmp); return -1;
   }
-  close(in);
   if (close(out) != 0) {
     pdb_err_set(err, PDB_ERR_IO, "backup close failed: %s", strerror(errno));
-    unlink(tmp); free(tmp); return -1;
+    pdb_close(db); unlink(tmp); free(tmp); return -1;
   }
   /* link is atomic and refuses to replace an existing destination. */
   if (link(tmp, dst) != 0) {
     pdb_err_set(err, PDB_ERR_IO, "cannot create backup '%s': %s", dst,
                 strerror(errno));
-    unlink(tmp); free(tmp);
+    pdb_close(db); unlink(tmp); free(tmp);
     return -1;
   }
   unlink(tmp);
   free(tmp);
+  pdb_close(db);
   return 0;
 }
 

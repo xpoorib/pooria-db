@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 /* ---- header mirror ----------------------------------------------------- */
@@ -344,14 +345,14 @@ void pdb_db_free_resources(pdb_db *db) {
   free(db);
 }
 
-static void init_header_page(pdb_db *db, uint32_t page_size) {
+static int init_header_page(pdb_db *db, uint32_t page_size) {
   db->page_size = page_size;
   db->page_count = 1;
   db->freelist_head = 0;
   db->catalog_first = 0;
   db->txid = 0;
   uint8_t *p0 = (uint8_t *)calloc(1, page_size);
-  if (!p0) return;
+  if (!p0) { errno = ENOMEM; return -1; }
   memcpy(p0 + PDB_H_MAGIC, PDB_MAGIC, PDB_MAGIC_LEN);
   pdb_wr32(p0 + PDB_H_VERSION, PDB_FORMAT_VERSION);
   pdb_wr32(p0 + PDB_H_PAGESIZE, page_size);
@@ -362,9 +363,15 @@ static void init_header_page(pdb_db *db, uint32_t page_size) {
   uint32_t crc = pdb_crc32(0, p0, page_size - 4);
   pdb_wr32(p0 + page_size - 4, crc);
   /* write directly; the cache is not involved yet */
-  ssize_t w = pwrite(db->fd, p0, page_size, 0);
-  (void)w;
+  size_t written = 0;
+  while (written < page_size) {
+    ssize_t w = pwrite(db->fd, p0 + written, page_size - written, (off_t)written);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) { free(p0); return -1; }
+    written += (size_t)w;
+  }
   free(p0);
+  return 0;
 }
 
 pdb_db *pdb_create(const char *path, unsigned page_size, pdb_error *err) {
@@ -389,8 +396,7 @@ pdb_db *pdb_create(const char *path, unsigned page_size, pdb_error *err) {
   pdb_db *db = db_alloc(path, PDB_OPEN_READ | PDB_OPEN_WRITE);
   if (!db) { close(fd); unlink(path); pdb_err_set(err, PDB_ERR_IO, "out of memory"); return NULL; }
   db->fd = fd;
-  init_header_page(db, (uint32_t)page_size);
-  if (fsync(fd) != 0) {
+  if (init_header_page(db, (uint32_t)page_size) != 0 || fsync(fd) != 0) {
     pdb_err_set(err, PDB_ERR_IO, "fsync '%s' failed: %s", path, strerror(errno));
     close(fd); unlink(path); free(db->path); free(db->wal_path);
     pthread_mutex_destroy(&db->lock); free(db);
@@ -418,6 +424,17 @@ pdb_db *pdb_open(const char *path, int flags, pdb_error *err) {
     pdb_err_set(err, PDB_ERR_IO, "cannot open '%s': %s", path, strerror(errno));
     return NULL;
   }
+  /* Use an exclusive advisory lock for the handle lifetime, including read
+   * handles: WAL recovery/checkpointing and the cache are not multi-handle
+   * safe. Non-cooperating programs and path replacement remain outside this
+   * lock's protection. */
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    int saved = errno;
+    close(fd);
+    pdb_err_set(err, (saved == EWOULDBLOCK || saved == EAGAIN) ? PDB_ERR_BUSY : PDB_ERR_IO,
+                "cannot lock '%s': %s", path, strerror(saved));
+    return NULL;
+  }
   pdb_db *db = db_alloc(path, flags);
   if (!db) { close(fd); pdb_err_set(err, PDB_ERR_IO, "out of memory"); return NULL; }
   db->fd = fd;
@@ -432,7 +449,10 @@ pdb_db *pdb_open(const char *path, int flags, pdb_error *err) {
       pdb_err_set(err, PDB_ERR_CORRUPT, "'%s' is empty", path);
       goto fail;
     }
-    init_header_page(db, PDB_DEFAULT_PAGE_SIZE);
+    if (init_header_page(db, PDB_DEFAULT_PAGE_SIZE) != 0) {
+      pdb_err_set(err, PDB_ERR_IO, "failed to initialize database header: %s", strerror(errno));
+      goto fail;
+    }
     if (fstat(fd, &st) != 0) {
       pdb_err_set(err, PDB_ERR_IO, "stat failed: %s", strerror(errno));
       goto fail;

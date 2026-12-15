@@ -27,10 +27,16 @@ int main(void) {
   pdb_db *db = pdb_create(path, 4096, &err);
   if (!db) { printf("create: %s\n", err.msg); return 1; }
   if (pdb_exec(db, "CREATE TABLE t (id Int PRIMARY KEY, v Text);", &err)) { printf("ddl: %s\n", err.msg); return 1; }
+  pdb_server *bad = pdb_server_create(db, "127.0.0.1", port, &err);
+  if (bad || err.code != PDB_ERR_AUTH) { fprintf(stderr, "FAIL: no-user server must be rejected\n"); if (bad) pdb_server_destroy(bad); return 1; }
   if (pdb_user_add(db, "alice", "secret", PDB_ROLE_ADMIN, &err)) { printf("user: %s\n", err.msg); return 1; }
   if (pdb_user_add(db, "bob", "pw", PDB_ROLE_READ, &err)) { printf("user2: %s\n", err.msg); return 1; }
 
-  g_srv = pdb_server_create(db, "127.0.0.1", port, &err);
+  bad = pdb_server_create(db, "0.0.0.0", port, &err);
+  if (bad || err.code != PDB_ERR_PERM) { fprintf(stderr, "FAIL: public bind must be rejected\n"); if (bad) pdb_server_destroy(bad); return 1; }
+  bad = pdb_server_create(db, "192.0.2.1", port, &err);
+  if (bad || err.code != PDB_ERR_PERM) { fprintf(stderr, "FAIL: non-loopback bind must be rejected\n"); if (bad) pdb_server_destroy(bad); return 1; }
+  g_srv = pdb_server_create(db, NULL, port, &err);
   if (!g_srv) { printf("srv: %s\n", err.msg); return 1; }
   pthread_t runner;
   /* run() blocks; run it on a thread, do client work in main */
@@ -82,6 +88,7 @@ int main(void) {
   /* A disconnected transaction must not leak its uncommitted writes. */
   if (pdb_client_exec(c, "BEGIN;", &r, &err) != 0) { printf("FAIL: begin: %s\n", err.msg); fails++; }
   else pdb_result_free(&r);
+  if (pdb_client_auth(c, "bob", "pw", &err) == 0 || err.code != PDB_ERR_TX) { printf("FAIL: auth during transaction\n"); fails++; }
   if (pdb_client_exec(c, "INSERT INTO t VALUES (2, 'transient');", &r, &err) != 0) { printf("FAIL: tx insert: %s\n", err.msg); fails++; }
   else pdb_result_free(&r);
   pdb_client_close(c);
@@ -90,6 +97,19 @@ int main(void) {
   else { if (r.cells[0].v.i != 1) { printf("FAIL: disconnect failed to rollback\n"); fails++; } pdb_result_free(&r); }
   pdb_client_close(c2);
 
+  /* Invalid lengths must not be accepted as zero or truncated. */
+  sock = socket(AF_INET, SOCK_STREAM, 0);
+  addr.sin_port = htons((uint16_t)port);
+  if (sock < 0 || connect(sock, (struct sockaddr *)&addr, sizeof(addr))) { printf("FAIL: raw connect\n"); fails++; }
+  else {
+    const char malformed[] = "SQL 9999999999999999999999999999\n";
+    char reply[128] = {0};
+    if (send(sock, malformed, sizeof(malformed)-1, 0) < 0 ||
+        recv(sock, reply, sizeof(reply)-1, 0) <= 0 || strncmp(reply, "ERR ", 4)) {
+      printf("FAIL: oversized SQL length accepted\n"); fails++;
+    }
+    close(sock);
+  }
   /* Stopping must also wake an idle client. */
   c = pdb_client_connect("127.0.0.1", port, &err);
   if (!c) { printf("FAIL: idle client connect\n"); fails++; }
