@@ -78,7 +78,7 @@ void pdb_page_compact(uint8_t *page, uint32_t page_size) {
     total += (size_t)sizes[i];
   }
   uint8_t *tmp = (uint8_t *)malloc(total ? total : 1);
-  if (!tmp) return;
+  if (!tmp) { free(sizes); return; }
   size_t off = 0;
   for (int i = 0; i < n; i++) {
     memcpy(tmp + off, pdb_cell_at(page, i), (size_t)sizes[i]);
@@ -86,13 +86,14 @@ void pdb_page_compact(uint8_t *page, uint32_t page_size) {
   }
   uint32_t content = page_size;
   off = 0;
-  for (int i = n - 1; i >= 0; i--) {
+  for (int i = 0; i < n; i++) {
     content -= (uint32_t)sizes[i];
     memcpy(page + content, tmp + off, (size_t)sizes[i]);
     pdb_cell_set_slot(page, i, (uint16_t)content);
     off += (size_t)sizes[i];
   }
   free(tmp);
+  free(sizes);
   cell_set_content_start(page, content);
 }
 
@@ -101,9 +102,9 @@ int pdb_cell_insert(uint8_t *page, uint32_t page_size, int i,
   int n = pdb_cell_count(page);
   if (i < 0 || i > n) return -1;
   if (cell_len + 2 > (int)page_size - PDB_BT_HDR) return -1;
-  if (cell_len > pdb_cell_freespace(page, page_size)) {
+  if (cell_len + 2 > pdb_cell_freespace(page, page_size)) {
     pdb_page_compact(page, page_size);
-    if (cell_len > pdb_cell_freespace(page, page_size)) return -1;
+    if (cell_len + 2 > pdb_cell_freespace(page, page_size)) return -1;
   }
   uint32_t cs = cell_content_start(page, page_size);
   cs -= (uint32_t)cell_len;

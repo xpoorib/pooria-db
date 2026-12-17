@@ -47,14 +47,40 @@ $(BUILD)/backup_test: tests/backup.c $(LIB)
 $(BUILD)/locking_test: tests/locking.c $(LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/locking.c $(LIB) $(LDLIBS)
 
-test: smoke $(TESTBIN) $(BUILD)/server_test $(BUILD)/backup_test $(BUILD)/locking_test
+$(BUILD)/primary_key_test: tests/primary_key.c $(LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/primary_key.c $(LIB) $(LDLIBS)
+
+$(BUILD)/index_property_test: tests/index_property.c $(LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/index_property.c $(LIB) $(LDLIBS)
+
+test: smoke $(TESTBIN) $(BUILD)/server_test $(BUILD)/backup_test $(BUILD)/locking_test $(BUILD)/primary_key_test $(BUILD)/index_property_test
 	$(TESTBIN)
 	$(BUILD)/server_test
 	$(BUILD)/backup_test
 	$(BUILD)/locking_test
+	$(BUILD)/primary_key_test
+	$(BUILD)/index_property_test
 
 bench: $(BENCHBIN)
 	$(BENCHBIN)
 
 clean:
 	rm -rf $(BUILD)
+
+# Supply an existing POORIA source checkout: make pooria-test POORIA_SRC=/path
+.PHONY: pooria-build pooria-test
+pooria-build:
+	@test -n "$(POORIA_SRC)" || (echo 'set POORIA_SRC to a POORIA source checkout' >&2; exit 1)
+	./integration/build.sh "$(POORIA_SRC)"
+
+pooria-test: pooria-build
+	$(BUILD)/pooria-language/por run tests/pooria/integration.por
+	POR_GC_STRESS=1 $(BUILD)/pooria-language/por run tests/pooria/integration.por
+
+.PHONY: ecosystem-build ecosystem-test
+ecosystem-build:
+	@test -n "$(ECOSYSTEM_SRC)" || (echo 'set ECOSYSTEM_SRC to a POORIA ecosystem source checkout' >&2; exit 1)
+	./integration/ecosystem/build.sh "$(ECOSYSTEM_SRC)"
+
+ecosystem-test: ecosystem-build
+	./integration/ecosystem/test.sh

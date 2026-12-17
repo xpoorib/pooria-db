@@ -26,3 +26,8 @@ link with `-lm -lpthread`. See [docs/usage.md](docs/usage.md) for SQL,
 transactions, CLI and network limitations. Do not expose the experimental TCP
 server to an untrusted network. It has no TLS, transmits passwords in plaintext,
 and is restricted to authenticated local use.
+
+The POORIA ecosystem includes an official experimental PooriaDB module;
+see [ecosystem integration](docs/ecosystem-integration.md) for version and
+compatibility details. The standalone POORIA language runtime requires a
+separate experimental bridge, described in [POORIA integration](docs/pooria-integration.md).

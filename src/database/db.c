@@ -318,6 +318,18 @@ int pdb_row_insert(pdb_db *db, pdb_table *t, const pdb_value *vals,
     if (pdb_row_next_rowid(db, t, &rowid, err) != 0) return -1;
   }
 
+  /* A deleted row leaves a tombstone in the tree. Reuse it, but never
+   * replace a live row with the same primary key. */
+  pdb_value *existing = NULL;
+  int exists = pdb_row_fetch(db, t, rowid, &existing, err);
+  if (exists < 0) return -1;
+  if (exists) {
+    for (int i = 0; i < t->ncols; i++) pdb_value_free(&existing[i]);
+    free(existing);
+    return pdb_fail(db, err, PDB_ERR_CONSTRAINT,
+                    "rowid %llu already exists", (unsigned long long)rowid);
+  }
+
   /* foreign keys: parent must exist (checked after the row lands so
    * self-referencing rows validate against themselves) */
   pdb_buf row;
@@ -330,7 +342,7 @@ int pdb_row_insert(pdb_db *db, pdb_table *t, const pdb_value *vals,
   pdb_rowid_key(rowid, key);
   uint32_t old_root = t->root;
   int rc = pdb_bt_insert(db, &t->root, key, 8, row.data, (int)row.len,
-                         pdb_rowid_cmp, NULL, 0, NULL);
+                         pdb_rowid_cmp, NULL, 1, NULL);
   pdb_buf_free(&row);
   if (rc != 0) {
     if (db->last.code == PDB_ERR_EXISTS)

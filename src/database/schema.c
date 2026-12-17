@@ -313,6 +313,17 @@ static int deserialize(pdb_db *db, const uint8_t *data, size_t len) {
     }
     if (bad) { table_free(t);
       return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "truncated table entry"); }
+    /* PK bookkeeping is derived, not serialized. Restore it after every
+     * catalog reload, including rollback and open. */
+    t->pk_count = 0;
+    t->pk_alias = -1;
+    for (int j = 0; j < t->ncols; j++) {
+      if (t->cols[j].flags & PDB_F_PK) {
+        t->pk_count++;
+        if (t->cols[j].type == PDB_T_INT) t->pk_alias = j;
+      }
+    }
+    if (t->pk_count != 1) t->pk_alias = -1;
     if (push_table(c, t) != 0) { table_free(t);
       return pdb_fail(db, NULL, PDB_ERR_IO, "out of memory"); }
   }
