@@ -11,8 +11,10 @@ exist; it is not a claim of production readiness or exhaustive verification.
 - [x] Experimental TCP client/server; authentication, permissions, disconnect
       rollback and idle shutdown exercised by a local test.
 - [x] Basic benchmark for inserts, index lookups and a scan.
-- [ ] POORIA language integration (`lib/Database.por`, runtime natives and
-      installation process); language regression and integration tests.
+- [x] Experimental POORIA bridge built as a custom runtime; basic integration
+      and GC-stress tests pass against one pinned language revision.
+- [ ] Stable POORIA integration: supported runtime ABI, distribution, prepared
+      statements, expanded lifecycle, error and concurrency testing.
 - [ ] Handle WAL I/O errors and out-of-memory during commit robustly; test
       fault injection and commit-outcome ambiguity.
 - [ ] Comprehensive SQL, B+ tree, storage, corruption and fuzz tests.
@@ -28,3 +30,18 @@ exist; it is not a claim of production readiness or exhaustive verification.
 
 Until these are completed, treat the engine as experimental and do not rely on
 it for valuable data or untrusted clients.
+
+- [x] Experimental separate `PooriaDB` native module for one tested POORIA
+      ecosystem revision, with parameterized queries and GC-stress test.
+- [ ] Upstream ecosystem distribution/registration, stable extension ABI and
+      compatibility with its existing SQLite-oriented `Database` backend API.
+
+- [x] Validate this engine against the official ecosystem PooriaDB module on
+      Linux (ecosystem revision e9849f0, local engine replacement).
+- [ ] Publish an engine revision and refresh the ecosystem vendor pin; run
+      the complete cross-platform and durability validation before a stable release.
+- [x] Regression test indexed ranges against table scans across reopen, with
+      deterministic inserts, updates and deletes; repair page compaction and
+      per-tree leaf-chain checking found by that test.
+- [ ] Broaden B+ tree property tests to varied page sizes, variable-length and
+      overflow records, randomized operation sequences, and crash injection.

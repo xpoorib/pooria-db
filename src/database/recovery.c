@@ -191,6 +191,20 @@ static int verify_tree(vctx *v, uint32_t root, const uint8_t *key_lo,
   return 0;
 }
 
+/* Check each tree's leaf chain independently; different trees do not link. */
+static int verify_leaf_chain(vctx *v) {
+  for (int i = 0; i < v->nleaf; i++) {
+    uint8_t *pg = pdb_page_get(v->db, v->leaf_seq[i]);
+    if (!pg) return v_err(v, "cannot re-read leaf %u", v->leaf_seq[i]);
+    uint32_t expected = i + 1 < v->nleaf ? v->leaf_seq[i + 1] : 0;
+    uint32_t next = pdb_rd32(pg + PDB_BT_NEXT);
+    if (next != expected)
+      return v_err(v, "leaf %u: next link %u != expected %u", v->leaf_seq[i], next, expected);
+  }
+  v->nleaf = 0;
+  return 0;
+}
+
 int pdb_verify(pdb_db *db, pdb_error *err) {
   if (!db) return -1;
   if (db->in_tx)
@@ -249,7 +263,7 @@ int pdb_verify(pdb_db *db, pdb_error *err) {
   for (int i = 0; i < db->cat.ntables; i++) {
     pdb_table *t = db->cat.tables[i];
     if (verify_tree(&v, t->root, NULL, 0, NULL, 0, pdb_rowid_cmp, t, 1, 1,
-                    0) != 0)
+                    0) != 0 || verify_leaf_chain(&v) != 0)
       goto fail;
     pdb_index *ixs[64];
     int nix = pdb_schema_table_indexes(db, t->name, ixs, 64);
@@ -263,28 +277,8 @@ int pdb_verify(pdb_db *db, pdb_error *err) {
       pdb_index_keyctx(t, ix, types);
       pdb_keyctx kctx = { types, ix->ncols };
       if (verify_tree(&v, ix->root, NULL, 0, NULL, 0, pdb_index_cmp, &kctx, 0,
-                      0, 0) != 0)
+                      0, 0) != 0 || verify_leaf_chain(&v) != 0)
         goto fail;
-    }
-  }
-
-  /* next-leaf chain must follow ascending leaf order */
-  for (int i = 0; i + 1 < v.nleaf; i++) {
-    uint8_t *pg = pdb_page_get(db, v.leaf_seq[i]);
-    if (!pg) { v_err(&v, "cannot re-read leaf %u", v.leaf_seq[i]); goto fail; }
-    uint32_t nx = pdb_rd32(pg + PDB_BT_NEXT);
-    if (nx != v.leaf_seq[i + 1]) {
-      v_err(&v, "leaf %u: next link %u != expected %u", v.leaf_seq[i], nx,
-            v.leaf_seq[i + 1]);
-      goto fail;
-    }
-  }
-  if (v.nleaf > 0) {
-    uint8_t *pg = pdb_page_get(db, v.leaf_seq[v.nleaf - 1]);
-    if (!pg) { v_err(&v, "cannot re-read leaf"); goto fail; }
-    if (pdb_rd32(pg + PDB_BT_NEXT) != 0) {
-      v_err(&v, "last leaf has a next link");
-      goto fail;
     }
   }
 
