@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/normal" "$tmp/stress"
-(cd "$tmp/normal" && "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem.por")
-(cd "$tmp/stress" && POR_GC_STRESS=1 "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem.por")
+(cd "$tmp/normal" && "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem.pooria")
+(cd "$tmp/stress" && POR_GC_STRESS=1 "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem.pooria")
 
-(cd "$tmp/normal" && "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem_shutdown.por" && "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem_reopen.por")
+(cd "$tmp/normal" && "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem_shutdown.pooria" && "$root/build/pooria-ecosystem/por" run "$root/tests/pooria/ecosystem_reopen.pooria")

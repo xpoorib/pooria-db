@@ -9,7 +9,7 @@ out="$root/build/pooria-ecosystem"
 mkdir -p "$out"
 tar -C "$src" --exclude=.git --exclude=por --exclude=build --exclude=node_modules --exclude='tests/unit' --exclude='tests/pkg' --exclude='fuzz/pfuzz' -cf - . | tar -C "$out" -xf -
 cp "$root/integration/ecosystem/pooriadb_ext.c" "$out/ext/pooriadb_ext.c"
-cp "$root/integration/ecosystem/PooriaDB.por" "$out/lib/PooriaDB.por"
+cp "$root/integration/ecosystem/PooriaDB.pooria" "$out/lib/PooriaDB.pooria"
 python3 - "$out" "$root" <<'PY'
 from pathlib import Path
 import sys

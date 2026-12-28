@@ -10,7 +10,7 @@ Build with an existing language source checkout (it is copied, not modified):
 
 ```sh
 make pooria-test POORIA_SRC=/path/to/pooria-language
-build/pooria-language/por run tests/pooria/integration.por
+build/pooria-language/por run tests/pooria/integration.pooria
 ```
 
 The generated runtime and copied source are under ignored `build/`. The build
@@ -26,7 +26,7 @@ those rows; `Database.close` closes the handle. Bind parameters as a list using
 values raise a catchable `database` error. SQL errors and invalid handles do
 likewise. BEGIN, COMMIT and ROLLBACK are executed as SQL. Statement results
 for writes are the engine's status rows, not necessarily empty. See
-`tests/pooria/integration.por` for a runnable example.
+`tests/pooria/integration.pooria` for a runnable example.
 
 Close handles explicitly; VM destruction also closes remaining handles and
 rolls back active transactions through the engine. Handles are bound to their

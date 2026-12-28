@@ -11,7 +11,7 @@ engine changes. No other repository is modified by this checkout.
 Integration validation performed here: the ecosystem commit above was cloned,
 its `vendor/pooriadb` engine files replaced locally with this working tree's
 `src/database/*.[ch]`, and its `tests/pooriadb.sh` and
-`POR_GC_STRESS=1 ./por test tests/pooriadb_test.por` passed on Linux. This is
+`POR_GC_STRESS=1 ./por test tests/pooriadb_test.pooria` passed on Linux. This is
 a local compatibility test, not a claim that the ecosystem's published
 snapshot contains these changes.
 

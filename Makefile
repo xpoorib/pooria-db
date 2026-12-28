@@ -74,8 +74,8 @@ pooria-build:
 	./integration/build.sh "$(POORIA_SRC)"
 
 pooria-test: pooria-build
-	$(BUILD)/pooria-language/por run tests/pooria/integration.por
-	POR_GC_STRESS=1 $(BUILD)/pooria-language/por run tests/pooria/integration.por
+	$(BUILD)/pooria-language/por run tests/pooria/integration.pooria
+	POR_GC_STRESS=1 $(BUILD)/pooria-language/por run tests/pooria/integration.pooria
 
 .PHONY: ecosystem-build ecosystem-test
 ecosystem-build:

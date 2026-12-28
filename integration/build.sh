@@ -9,7 +9,7 @@ out="$root/build/pooria-language"
 mkdir -p "$out"
 tar -C "$src" --exclude=.git --exclude=por --exclude=node_modules --exclude='tests/unit' --exclude='tests/pkg' --exclude='fuzz/pfuzz' -cf - . | tar -C "$out" -xf -
 cp "$root/integration/natives_db.c" "$out/src/pooriadb_native.inc"
-cp "$root/lib/Database.por" "$out/lib/Database.por"
+cp "$root/lib/Database.pooria" "$out/lib/Database.pooria"
 python3 - "$out" <<'PY'
 from pathlib import Path
 import sys
