@@ -84,7 +84,10 @@ comprehensive crash, corruption or fault coverage is made.
 Latest local run: 300 deterministic mutation cases in a normal GCC build and
 300 with GCC ASan/UBSan, with no process failures. The complete current test
 suite also passed under both the GCC `-Werror` build and GCC ASan/UBSan.
-Clang and Valgrind were not available in this environment. The catalog stress
+Clang and Valgrind were not available in this environment. Repository CI
+(`ci.yml`) compiles and runs the full test suite with both GCC and Clang,
+including an ASan/UBSan stage; the commit carrying this document passed both
+jobs. Valgrind and coverage-guided fuzzing campaigns have not been run. The catalog stress
 regression constructs a large catalog through internal structures rather than
 through a SQL workload; it checks flush, reopen and structural verification.
 
