@@ -14,7 +14,8 @@
  *
  * Leaf cell:  [u16 klen][key][u8 ovf][u32 plen]
  *               ovf=0: plen payload bytes follow inline
- *               ovf=1: [u32 ovf_page][u32 inline_len][inline bytes]
+ *               ovf=1/2: [u32 ovf_page][u32 inline_len][inline bytes]
+ *               1 = legacy duplicated prefix, 2 = remaining bytes only
  * Interior cell: [u16 klen][key][u32 right_child]
  */
 

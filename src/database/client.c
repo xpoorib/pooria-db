@@ -105,19 +105,9 @@ int pdb_client_auth(pdb_client *c, const char *user, const char *pass,
     pdb_err_set(err, PDB_ERR_ARG, "bad arguments");
     return -1;
   }
-  char req[600];
-  snprintf(req, sizeof(req), "AUTH %s %s\n", user, pass);
-  if (c_send(c->fd, req, (int)strlen(req)) != 0) {
-    pdb_err_set(err, PDB_ERR_IO, "send failed");
-    return -1;
-  }
-  char line[1024];
-  if (c_recv_line(c->fd, line, sizeof(line)) < 0) {
-    pdb_err_set(err, PDB_ERR_IO, "connection closed");
-    return -1;
-  }
-  if (strcmp(line, "OK") == 0) return 0;
-  return parse_err(line, err);
+  /* Never put credentials onto this plaintext protocol. */
+  pdb_err_set(err, PDB_ERR_PERM, "authentication disabled: secure transport unavailable");
+  return -1;
 }
 
 int pdb_client_exec(pdb_client *c, const char *sql, pdb_result *out,

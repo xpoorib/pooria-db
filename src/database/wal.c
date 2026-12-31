@@ -153,8 +153,9 @@ int pdb_wal_commit_tx(pdb_db *db) {
     while (put < fsz) {
       ssize_t w = pwrite(db->wal_fd, fbuf + put, fsz - put,
                          end + (off_t)written + (off_t)put);
-      if (w < 0) {
-        if (errno == EINTR) continue;
+      if (w <= 0) {
+        if (w < 0 && errno == EINTR) continue;
+        if (w == 0) errno = EIO;
         free(fbuf); free(v.items);
         return pdb_fail(db, NULL, PDB_ERR_IO, "WAL write failed: %s",
                         strerror(errno));
@@ -192,7 +193,8 @@ static int wal_scan(pdb_db *db, off_t wal_size, off_t *valid_end,
                     int *has_frames) {
   *valid_end = PDB_WAL_HDR_SIZE;
   *has_frames = 0;
-  if (wal_size < PDB_WAL_HDR_SIZE) return 0;
+  if (wal_size < PDB_WAL_HDR_SIZE)
+    return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "truncated WAL header");
   uint8_t hdr[PDB_WAL_HDR_SIZE];
   if (read(db->wal_fd, hdr, PDB_WAL_HDR_SIZE) != PDB_WAL_HDR_SIZE) return -1;
   if (memcmp(hdr, PDB_WAL_MAGIC, PDB_WAL_MAGIC_LEN) != 0)
@@ -220,16 +222,27 @@ static int wal_scan(pdb_db *db, off_t wal_size, off_t *valid_end,
   int pending = 0;
   while (off + (off_t)fsz <= wal_size) {
     ssize_t r = pread(db->wal_fd, fbuf, fsz, off);
-    if (r != (ssize_t)fsz) break;
+    if (r != (ssize_t)fsz) {
+      free(fbuf);
+      return pdb_fail(db, NULL, PDB_ERR_IO, "short WAL frame read at %lld", (long long)off);
+    }
     uint32_t stored = pdb_rd32(fbuf + 16);
     uint32_t crc = pdb_crc32(0, fbuf, 16);
     crc = pdb_crc32(crc, fbuf + PDB_WAL_FRAME_HDR, db->page_size);
-    if (crc != stored) break; /* torn/corrupt frame: stop here */
+    if (crc != stored) {
+      free(fbuf);
+      return pdb_fail(db, NULL, PDB_ERR_CORRUPT,
+                      "WAL frame checksum mismatch at %lld", (long long)off);
+    }
     uint32_t flags = pdb_rd32(fbuf + 4);
     uint32_t pno = pdb_rd32(fbuf + 0);
     uint64_t txid = pdb_rd64(fbuf + 8);
-    if (pno > 0x0FFFFFFFu || (flags & ~PDB_WAL_F_COMMIT)) break;
-    if (pending && txid != current_tx) break;
+    if (pno > 0x0FFFFFFFu || (flags & ~PDB_WAL_F_COMMIT) ||
+        (pending && txid != current_tx)) {
+      free(fbuf);
+      return pdb_fail(db, NULL, PDB_ERR_CORRUPT,
+                      "invalid WAL frame at %lld", (long long)off);
+    }
     current_tx = txid;
     pending = 1;
     off += (off_t)fsz;
@@ -301,8 +314,9 @@ int pdb_wal_recover(pdb_db *db) {
     while (put < db->page_size) {
       ssize_t w = pwrite(db->fd, fbuf + PDB_WAL_FRAME_HDR + put,
                          db->page_size - put, poff + (off_t)put);
-      if (w < 0) {
-        if (errno == EINTR) continue;
+      if (w <= 0) {
+        if (w < 0 && errno == EINTR) continue;
+        if (w == 0) errno = EIO;
         free(fbuf);
         return pdb_fail(db, NULL, PDB_ERR_IO, "replay write failed: %s",
                         strerror(errno));
@@ -334,8 +348,9 @@ int pdb_wal_checkpoint(pdb_db *db) {
       while (put < db->page_size) {
         ssize_t w = pwrite(db->fd, e->data + put, db->page_size - put,
                            poff + (off_t)put);
-        if (w < 0) {
-          if (errno == EINTR) continue;
+        if (w <= 0) {
+          if (w < 0 && errno == EINTR) continue;
+          if (w == 0) errno = EIO;
           return pdb_fail(db, NULL, PDB_ERR_IO, "checkpoint write page %u "
                           "failed: %s", e->pno, strerror(errno));
         }

@@ -373,6 +373,10 @@ pdb_server *pdb_server_create(pdb_db *db, const char *host, int port,
     pdb_err_set(err, PDB_ERR_ARG, "bad server arguments");
     return NULL;
   }
+  /* The protocol transmits passwords without transport protection.  Do not
+   * listen, even on loopback, until authenticated encryption is available. */
+  pdb_err_set(err, PDB_ERR_PERM, "TCP server disabled: secure transport unavailable");
+  return NULL;
   if (pdb_catalog_count_users(db) == 0) {
     pdb_err_set(err, PDB_ERR_AUTH, "server requires at least one configured user");
     return NULL;

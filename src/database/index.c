@@ -84,37 +84,42 @@ int pdb_idx_insert(pdb_db *db, pdb_table *t, pdb_index *ix,
   }
   if (any_null) { pdb_buf_free(&key); return 0; } /* NULLs not indexed */
 
-  /* unique check: any live entry with the same value part? */
+  /* Never turn an allocation or corrupt-index read failure into a successful
+   * uniqueness check. */
   if (ix->unique) {
     pdb_cursor cur;
     pdb_buf start;
     pdb_buf_init(&start);
     int n = 0;
-    if (pdb_key_encode(ivals, NULL, ix->ncols, &start, &n) == 0 &&
-        pdb_buf_put64(&start, 0) == 0) {
-      if (pdb_bt_cursor_open(db, ix->root, start.data, (int)start.len,
-                             pdb_index_cmp, &kctx, &cur) == 0) {
-        const uint8_t *ek, *ep;
-        int ekl, epl;
-        uint32_t eovf;
-        while (pdb_bt_cursor_next(&cur, &ek, &ekl, &ep, &epl, &eovf) == 1) {
-          /* stop as soon as the value part differs */
-          if (pdb_key_cmp(ek, ekl, key.data, (int)key.len - 8, types,
-                          ix->ncols) != 0)
-            break;
-          if (epl >= 9 && ep[0] == 0) { /* live */
-            uint64_t other = pdb_rd64(ep + 1);
-            if (other != rowid) {
-              pdb_buf_free(&key); pdb_buf_free(&start);
-              return pdb_fail(db, err, PDB_ERR_CONSTRAINT,
-                              "UNIQUE constraint failed: index '%s'",
-                              ix->name);
-            }
-          }
-        }
+    if (pdb_key_encode(ivals, NULL, ix->ncols, &start, &n) != 0 ||
+        pdb_buf_put64(&start, 0) != 0) {
+      pdb_buf_free(&key); pdb_buf_free(&start);
+      return pdb_fail(db, err, PDB_ERR_IO, "out of memory");
+    }
+    if (pdb_bt_cursor_open(db, ix->root, start.data, (int)start.len,
+                           pdb_index_cmp, &kctx, &cur) != 0) {
+      pdb_buf_free(&key); pdb_buf_free(&start);
+      if (err) *err = db->last;
+      return -1;
+    }
+    const uint8_t *ek, *ep;
+    int ekl, epl, scan_rc;
+    uint32_t eovf;
+    while ((scan_rc = pdb_bt_cursor_next(&cur, &ek, &ekl, &ep, &epl, &eovf)) == 1) {
+      if (pdb_key_cmp(ek, ekl, key.data, (int)key.len - 8, types,
+                      ix->ncols) != 0) break;
+      if (epl >= 9 && ep[0] == 0 && pdb_rd64(ep + 1) != rowid) {
+        pdb_buf_free(&key); pdb_buf_free(&start);
+        return pdb_fail(db, err, PDB_ERR_CONSTRAINT,
+                        "UNIQUE constraint failed: index '%s'", ix->name);
       }
     }
     pdb_buf_free(&start);
+    if (scan_rc < 0) {
+      pdb_buf_free(&key);
+      if (err) *err = db->last;
+      return -1;
+    }
   }
 
   uint32_t old_root = ix->root;
@@ -227,7 +232,9 @@ int pdb_idx_lookup(pdb_db *db, pdb_table *t, pdb_index *ix,
   int ekl, epl;
   uint32_t eovf;
   int hit = 0;
-  if (pdb_bt_cursor_next(&cur, &ek, &ekl, &ep, &epl, &eovf) == 1 &&
+  int scan_rc = pdb_bt_cursor_next(&cur, &ek, &ekl, &ep, &epl, &eovf);
+  if (scan_rc < 0) { pdb_buf_free(&start); if (err) *err = db->last; return -1; }
+  if (scan_rc == 1 &&
       pdb_key_cmp(ek, ekl, start.data, (int)start.len - 8, types,
                   ix->ncols) == 0 &&
       epl >= 9 && ep[0] == 0) {
@@ -270,7 +277,8 @@ int pdb_idx_check_unique(pdb_db *db, pdb_table *t, pdb_index *ix,
   const uint8_t *ek, *ep;
   int ekl, epl;
   uint32_t eovf;
-  while (pdb_bt_cursor_next(&cur, &ek, &ekl, &ep, &epl, &eovf) == 1) {
+  int scan_rc;
+  while ((scan_rc = pdb_bt_cursor_next(&cur, &ek, &ekl, &ep, &epl, &eovf)) == 1) {
     if (pdb_key_cmp(ek, ekl, start.data, (int)start.len - 8, types,
                     ix->ncols) != 0)
       break;
@@ -285,5 +293,6 @@ int pdb_idx_check_unique(pdb_db *db, pdb_table *t, pdb_index *ix,
     }
   }
   pdb_buf_free(&start);
+  if (scan_rc < 0) { if (err) *err = db->last; return -1; }
   return rc;
 }

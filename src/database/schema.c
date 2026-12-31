@@ -420,46 +420,66 @@ int pdb_catalog_flush(pdb_db *db) {
     return pdb_fail(db, NULL, PDB_ERR_IO, "catalog serialize failed");
   }
   uint32_t cap = db->page_size - CHAIN_HDR;
-  uint32_t need = blob.len ? (uint32_t)((blob.len + cap - 1) / cap) : 0;
+  size_t need = blob.len / cap + (blob.len % cap != 0);
+  if (need > UINT32_MAX || need > SIZE_MAX / sizeof(uint32_t)) {
+    pdb_buf_free(&blob);
+    return pdb_fail(db, NULL, PDB_ERR_IO, "catalog too large");
+  }
 
-  /* collect the existing chain */
-  uint32_t existing[256];
-  int nexist = 0;
+  /* A catalog may span more than 256 pages. Collect its entire old chain
+   * dynamically, and bound traversal to reject cycles. */
+  uint32_t *existing = NULL;
+  size_t nexist = 0, allocated = 0;
   uint32_t pno = db->catalog_first;
-  while (pno && nexist < 256) {
+  while (pno) {
+    if (pno >= db->page_count || nexist >= db->page_count) {
+      free(existing); pdb_buf_free(&blob);
+      return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "broken catalog chain");
+    }
+    if (nexist == allocated) {
+      size_t nc = allocated ? allocated * 2 : 16;
+      if (nc < allocated || nc > SIZE_MAX / sizeof(*existing)) {
+        free(existing); pdb_buf_free(&blob);
+        return pdb_fail(db, NULL, PDB_ERR_IO, "catalog too large");
+      }
+      uint32_t *tmp = realloc(existing, nc * sizeof(*existing));
+      if (!tmp) { free(existing); pdb_buf_free(&blob);
+        return pdb_fail(db, NULL, PDB_ERR_IO, "out of memory"); }
+      existing = tmp; allocated = nc;
+    }
     existing[nexist++] = pno;
     uint8_t *pg = pdb_page_get(db, pno);
-    if (!pg) { pdb_buf_free(&blob);
-      return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "broken catalog chain"); }
+    if (!pg) { free(existing); pdb_buf_free(&blob); return -1; }
     pno = pdb_rd32(pg);
   }
-
-  /* grow or shrink */
-  while (nexist < (int)need) {
+  if (need > allocated) {
+    uint32_t *tmp = realloc(existing, need * sizeof(*existing));
+    if (!tmp) { free(existing); pdb_buf_free(&blob);
+      return pdb_fail(db, NULL, PDB_ERR_IO, "out of memory"); }
+    existing = tmp; allocated = need;
+  }
+  while (nexist < need) {
     uint32_t p = pdb_page_alloc(db);
-    if (!p) { pdb_buf_free(&blob); return -1; }
+    if (!p) { free(existing); pdb_buf_free(&blob); return -1; }
     existing[nexist++] = p;
   }
-  while (nexist > (int)need && nexist > 0) {
-    uint32_t p = existing[--nexist];
-    pdb_page_free(db, p);
-  }
+  while (nexist > need) pdb_page_free(db, existing[--nexist]);
 
-  for (uint32_t i = 0; i < need; i++) {
+  for (size_t i = 0; i < need; i++) {
     uint8_t *pg = pdb_page_get(db, existing[i]);
-    if (!pg) { pdb_buf_free(&blob); return -1; }
-    uint32_t off = i * cap;
-    uint32_t n = blob.len - off;
+    if (!pg) { free(existing); pdb_buf_free(&blob); return -1; }
+    size_t off = i * cap;
+    size_t n = blob.len - off;
     if (n > cap) n = cap;
     memset(pg, 0, db->page_size);
     pdb_wr32(pg, i + 1 < need ? existing[i + 1] : 0);
-    pdb_wr32(pg + 4, n);
+    pdb_wr32(pg + 4, (uint32_t)n);
     memcpy(pg + CHAIN_HDR, blob.data + off, n);
     pdb_page_dirty(db, existing[i]);
   }
   pdb_buf_free(&blob);
-
   uint32_t first = need ? existing[0] : 0;
+  free(existing);
   if (first != db->catalog_first) {
     db->catalog_first = first;
     pdb_header_flush(db);

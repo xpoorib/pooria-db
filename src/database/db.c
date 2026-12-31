@@ -521,7 +521,8 @@ int pdb_table_scan(pdb_db *db, pdb_table *t, pdb_row_cb cb, void *ctx,
   const uint8_t *k, *pay;
   int klen, plen;
   uint32_t ovf;
-  while (pdb_bt_cursor_next(&cur, &k, &klen, &pay, &plen, &ovf) == 1) {
+  int cursor_rc;
+  while ((cursor_rc = pdb_bt_cursor_next(&cur, &k, &klen, &pay, &plen, &ovf)) == 1) {
     if (klen != 8) {
       pdb_fail(db, err, PDB_ERR_CORRUPT, "bad rowid key length");
       return -1;
@@ -552,6 +553,7 @@ int pdb_table_scan(pdb_db *db, pdb_table *t, pdb_row_cb cb, void *ctx,
     if (cbr < 0) return -1;
     if (cbr > 0) return 1; /* stopped early */
   }
+  if (cursor_rc < 0) { if (err) *err = db->last; return -1; }
   return 0;
 }
 
@@ -615,7 +617,7 @@ int pdb_insert_row(pdb_db *db, const char *table,
 }
 
 int pdb_table_names(pdb_db *db, char ***names, int *count, pdb_error *err) {
-  (void)err;
+  if (pdb_verify_gate(db, err) != 0) return -1;
   int n = db->cat.ntables;
   char **arr = (char **)calloc((size_t)(n ? n : 1), sizeof(char *));
   if (!arr) return pdb_fail(db, err, PDB_ERR_IO, "out of memory");
@@ -651,6 +653,7 @@ static void res_add_col(pdb_result *r, int i, const char *name) {
 
 int pdb_columns(pdb_db *db, const char *table, pdb_result *out,
                 pdb_error *err) {
+  if (pdb_verify_gate(db, err) != 0) return -1;
   pdb_table *t = pdb_schema_table(db, table);
   if (!t)
     return pdb_fail(db, err, PDB_ERR_NOTFOUND, "table '%s' does not exist",
@@ -746,7 +749,8 @@ static int rebuild_tree(pdb_db *db, uint32_t *root, pdb_keycmp_fn cmp,
   const uint8_t *k, *pay;
   int klen, plen;
   uint32_t ovf;
-  while (pdb_bt_cursor_next(&cur, &k, &klen, &pay, &plen, &ovf) == 1) {
+  int cursor_rc;
+  while ((cursor_rc = pdb_bt_cursor_next(&cur, &k, &klen, &pay, &plen, &ovf)) == 1) {
     if (!is_table && plen >= 9 && pay[0] == PDB_IDX_DEAD) continue;
     if (is_table && plen >= 2 && pay[0] == 0xFF && pay[1] == 0xFF) continue;
     pdb_buf full;
@@ -778,6 +782,7 @@ static int rebuild_tree(pdb_db *db, uint32_t *root, pdb_keycmp_fn cmp,
     pdb_buf_free(&full);
     if (rc != 0) return -1;
   }
+  if (cursor_rc < 0) { if (err) *err = db->last; return -1; }
   if (pdb_bt_free_tree(db, old) != 0) return -1;
   *root = newroot;
   return 0;
