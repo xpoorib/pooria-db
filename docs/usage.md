@@ -21,6 +21,9 @@ implementation and edge cases have not been exhaustively validated.
 Writes use a page-based WAL with commit records, checksums, fsync and
 checkpointing. BEGIN, COMMIT and ROLLBACK are available through SQL and the C
 API. A failed statement in an explicit transaction aborts the transaction.
+A WAL commit failure leaves its outcome uncertain: SQL operations and
+checkpoints on that handle are rejected. Close and reopen to recover, then
+check whether the transaction was applied; do not assume it rolled back.
 The recovery tests exercise process exit and a truncated multi-frame commit,
 not all possible crashes or I/O failures. WAL version 2 marks the last frame
 of each transaction; a version 1 WAL with pending frames is rejected rather
@@ -33,12 +36,15 @@ read-only handles; cooperating concurrent opens return `PDB_ERR_BUSY`. This is
 not a complete multi-process protocol: non-cooperating programs, path aliases,
 file replacement, creation races, and filesystems
 with unsuitable lock semantics can bypass the protection. Use one process and
-one handle, and do not access the file concurrently. The TCP server uses a
-mutex to serialize its own clients and holds it over explicit transactions.
-This does not coordinate external embedded users. A writable open is required
+one handle, and do not access the file concurrently. The legacy TCP server is disabled. A writable open is required
 to recover a pending WAL.
 
-`pdb verify FILE` performs structural checks; `pdb backup SRC DST` creates a
+`pdb verify FILE` checks implemented structural and index/row invariants and
+may recover or checkpoint. `pdb verify FILE --read-only` opens without writing
+but rejects a database with committed WAL requiring recovery. Neither mode
+proves complete integrity; see [durability.md](durability.md). After a failed
+embedded check the handle refuses further queries and writes until a later
+check passes. `pdb backup SRC DST` creates a
 copy while holding the source lock after checkpointing. The destination and its `-wal`
 sidecar must not already exist. Backup uses an exclusive temporary file and
 atomically creates the destination without replacing an existing file; it does
@@ -52,19 +58,21 @@ Run `build/pdb` for command usage. `create`, `open`, `shell`, `query`, `exec`,
 implemented. `query` opens read-only; `exec` and `open` open read-write. The
 shell accumulates input until a semicolon and is not a full SQL-aware editor.
 
-## TCP (experimental, not secure for deployment)
+## TCP (disabled)
 
-`pdb serve FILE --host 127.0.0.1 --port 7321` runs a threaded server. Users
-can be added using `pdb user add FILE NAME PASSWORD read|write|admin` while the
-server is stopped. Passwords passed on the command line may be visible to
-other local users. The server refuses to start without a configured user and accepts only IPv4
-loopback bind addresses. It limits active connections to 64 and uses a
-30-second socket I/O timeout. The protocol has **no encryption**, transmits
-passwords in cleartext, and its password hashing and authorization have not
-been security audited. Restrict access to trusted local development only.
-There is no TLS, account lockout, hostname resolution, or complete multi-process
-coordination. Stop all other database users before opening the server.
+The legacy TCP protocol sends credentials in plaintext and has no TLS. Server
+creation, including `pdb serve`, and `pdb_client_auth` now fail with
+`PDB_ERR_PERM`; the client authentication API does not send credentials.
+The older network integration test is retained but cannot run until a secure
+transport and authentication design is implemented. No TCP security or
+concurrency guarantees are claimed. Supplying passwords as command-line
+arguments to `pdb user add` can also expose them in process listings.
 
-The line-oriented protocol accepts `AUTH user password`, `PING`, `QUIT`, and
-`SQL length` followed by exactly that many SQL bytes. Use the experimental
-`pdb_client_*` API rather than relying on a stable wire format.
+## Overflow format compatibility
+
+Earlier engine versions duplicated the inline prefix in overflow pages and
+returned corrupted large values. New overflow cells use flag 2 and store only
+the remaining bytes; flag 1 is read using the earlier layout. Existing files
+with overflow data should be backed up and checked against independent source
+data before upgrading. Compatibility with other implementations and future
+format versions has not been exhaustively tested.

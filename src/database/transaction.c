@@ -1,17 +1,15 @@
 /* transaction.c — BEGIN / COMMIT / ROLLBACK, autocommit, checkpoint policy.
  *
- * Isolation model (documented in docs/transactions.md):
- *   - Embedded mode assumes a single writer process per database file.
- *   - A transaction is atomic: either all of its statements commit to the
- *     WAL (fsync before COMMIT returns) or none of them do.
- *   - Readers inside a transaction see their own uncommitted writes.
- *   - Server mode serializes whole transactions with a single lock, which
- *     gives serializable execution across clients (no interleaving).
+ * Transactions are experimental. Embedded handles are not thread-safe;
+ * cooperating opens use an exclusive advisory file lock. A failed WAL
+ * commit has an uncertain outcome, and the handle must be closed and reopened.
+ * The test suite does not establish full atomicity or durability.
  */
 
 #include "internal.h"
 
 int pdb_tx_begin(pdb_db *db, int implicit, pdb_error *err) {
+  if (pdb_verify_gate(db, err) != 0) return -1;
   if (pdb_ensure_writable(db, err) != 0) return -1;
   if (db->in_tx)
     return pdb_fail(db, err, PDB_ERR_TX, "already in a transaction");
@@ -41,7 +39,10 @@ int pdb_tx_commit(pdb_db *db, pdb_error *err) {
     char msg[512];
     snprintf(msg, sizeof(msg), "%s", db->last.msg);
     pdb_tx_rollback(db, NULL);
-    pdb_err_set(err, c, "commit failed, transaction rolled back: %s", msg);
+    /* A failed write/fsync or post-fsync allocation may leave a complete
+     * commit on disk. Never checkpoint or reuse this handle. */
+    db->wal_failed = 1;
+    pdb_err_set(err, c, "commit outcome uncertain; close and reopen for recovery: %s", msg);
     db->last.code = c;
     snprintf(db->last.msg, sizeof(db->last.msg), "%s", msg);
     return -1;

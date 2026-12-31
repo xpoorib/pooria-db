@@ -14,6 +14,8 @@
 
 #include "internal.h"
 
+#include <limits.h>
+
 #define BT_MAX_DEPTH 32
 
 typedef struct {
@@ -23,6 +25,47 @@ typedef struct {
 
 static int bt_bad(pdb_db *db, const char *msg) {
   return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "%s", msg);
+}
+
+/* Validate the directory and all cell extents before search, cursor access,
+ * compaction or splitting can dereference offsets supplied by the file. */
+static int bt_validate_page(pdb_db *db, const uint8_t *page,
+                            pdb_keycmp_fn cmp) {
+  int type = page[PDB_BT_TYPE];
+  if (type != PDB_PG_LEAF && type != PDB_PG_INTERIOR)
+    return bt_bad(db, "bad page type in btree");
+  uint32_t n = pdb_cell_count(page);
+  uint32_t dir_end = PDB_BT_DIR + 2u * n;
+  if (dir_end > db->page_size) return bt_bad(db, "btree directory overflow");
+  uint32_t content = n ? pdb_rd16(page + 12) : db->page_size;
+  if (content < dir_end || content > db->page_size)
+    return bt_bad(db, "bad btree content offset");
+  for (uint32_t i = 0; i < n; i++) {
+    uint32_t off = pdb_cell_slot(page, (int)i);
+    if (off < content || off > db->page_size - 2)
+      return bt_bad(db, "bad btree cell offset");
+    uint32_t kl = pdb_rd16(page + off);
+    if (kl > db->page_size - off - 2 || (cmp == pdb_rowid_cmp && kl != 8))
+      return bt_bad(db, "bad btree key length");
+    uint32_t pos = off + 2 + kl;
+    if (type == PDB_PG_INTERIOR) {
+      if (db->page_size - pos < 4) return bt_bad(db, "truncated child pointer");
+    } else {
+      if (db->page_size - pos < 5) return bt_bad(db, "truncated payload header");
+      uint8_t flag = page[pos];
+      uint32_t len = pdb_rd32(page + pos + 1);
+      if (flag > 2 || len > INT_MAX) return bt_bad(db, "bad payload header");
+      if (!flag) {
+        if (len > db->page_size - pos - 5) return bt_bad(db, "truncated payload");
+      } else {
+        if (db->page_size - pos < 13) return bt_bad(db, "truncated overflow header");
+        uint32_t ilen = pdb_rd32(page + pos + 9);
+        if (ilen > len || ilen > db->page_size - pos - 13 ||
+            !pdb_rd32(page + pos + 5)) return bt_bad(db, "bad overflow header");
+      }
+    }
+  }
+  return 0;
 }
 
 /* extract key pointer from a cell */
@@ -72,6 +115,9 @@ int pdb_bt_read_payload(pdb_db *db, const uint8_t *cell, pdb_buf *out) {
   if (pdb_buf_append(out, pay, inline_len) != 0) return -1;
   uint32_t total = (uint32_t)plen;
   uint32_t got = inline_len;
+  /* Version-1 cells wrote the inline prefix twice, once at the start of
+   * the overflow chain. New cells use flag 2 and store only the remainder. */
+  uint32_t skip = p[0] == 1 ? inline_len : 0;
   uint32_t next = ovf;
   uint32_t guard = 0;
   while (got < total) {
@@ -82,8 +128,11 @@ int pdb_bt_read_payload(pdb_db *db, const uint8_t *cell, pdb_buf *out) {
     if (pg[0] != PDB_PG_OVERFLOW) return bt_bad(db, "bad overflow page type");
     uint32_t np = pdb_rd32(pg + 4);
     uint32_t chunk = db->page_size - PDB_OVF_HDR;
-    if (got + chunk > total) chunk = total - got;
-    if (pdb_buf_append(out, pg + PDB_OVF_HDR, chunk) != 0) return -1;
+    uint32_t discard = skip < chunk ? skip : chunk;
+    skip -= discard;
+    chunk -= discard;
+    if (chunk > total - got) chunk = total - got;
+    if (pdb_buf_append(out, pg + PDB_OVF_HDR + discard, chunk) != 0) return -1;
     got += chunk;
     next = np;
   }
@@ -127,8 +176,10 @@ static int bt_build_leaf_cell(pdb_db *db, pdb_buf *cell, const uint8_t *key,
   }
   /* overflow cell: allocate the chain */
   uint32_t first = 0, prev = 0;
-  uint32_t remaining = (uint32_t)plen;
-  const uint8_t *src = pay;
+  uint32_t inline_len = inline_room;
+  if (inline_len > (uint32_t)plen) inline_len = (uint32_t)plen;
+  uint32_t remaining = (uint32_t)plen - inline_len;
+  const uint8_t *src = pay + inline_len;
   uint32_t chunk_max = db->page_size - PDB_OVF_HDR;
   while (remaining > 0) {
     uint32_t pg = pdb_page_alloc(db);
@@ -153,12 +204,10 @@ static int bt_build_leaf_cell(pdb_db *db, pdb_buf *cell, const uint8_t *key,
     remaining -= chunk;
     prev = pg;
   }
-  if (pdb_buf_putc(cell, 1) != 0) return -1;
+  if (pdb_buf_putc(cell, 2) != 0) return -1;
   if (pdb_buf_put32(cell, (uint32_t)plen) != 0) return -1;
   if (pdb_buf_put32(cell, first) != 0) return -1;
   /* inline portion: as much as fits in the current page budget */
-  uint32_t inline_len = inline_room;
-  if (inline_len > (uint32_t)plen) inline_len = (uint32_t)plen;
   if (pdb_buf_put32(cell, inline_len) != 0) return -1;
   if (inline_len && pdb_buf_append(cell, pay, inline_len) != 0) return -1;
   return 0;
@@ -410,7 +459,7 @@ int pdb_bt_insert(pdb_db *db, uint32_t *root, const uint8_t *key, int klen,
   uint32_t pno = *root;
   for (;;) {
     uint8_t *page = pdb_page_get(db, pno);
-    if (!page) return -1;
+    if (!page || bt_validate_page(db, page, cmp) != 0) return -1;
     if (page[PDB_BT_TYPE] == PDB_PG_INTERIOR) {
       if (depth >= BT_MAX_DEPTH)
         return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "btree too deep");
@@ -508,9 +557,11 @@ int pdb_bt_find(pdb_db *db, uint32_t root, const uint8_t *key, int klen,
   *found = 0;
   if (root == 0) { if (cur) cur->valid = 0; return 0; }
   uint32_t pno = root;
+  int depth = 0;
   for (;;) {
+    if (++depth > BT_MAX_DEPTH) return bt_bad(db, "btree too deep");
     uint8_t *page = pdb_page_get(db, pno);
-    if (!page) return -1;
+    if (!page || bt_validate_page(db, page, cmp) != 0) return -1;
     if (page[PDB_BT_TYPE] == PDB_PG_INTERIOR) {
       int i = bt_search(page, key, klen, cmp, ctx, 1, NULL);
       uint32_t child;
@@ -532,7 +583,7 @@ int pdb_bt_find(pdb_db *db, uint32_t root, const uint8_t *key, int klen,
     int slot = bt_search(page, key, klen, cmp, ctx, 0, &f);
     if (cur) {
       cur->db = db; cur->root = root; cur->cmp = cmp; cur->ctx = ctx;
-      cur->leaf = pno; cur->slot = slot; cur->valid = 1; cur->direction = 0;
+      cur->leaf = pno; cur->slot = slot; cur->valid = 1; cur->direction = 0; cur->leaf_steps = 0;
     }
     *found = f;
     return 0;
@@ -543,12 +594,14 @@ int pdb_bt_cursor_open(pdb_db *db, uint32_t root, const uint8_t *start,
                        int startlen, pdb_keycmp_fn cmp, void *ctx,
                        pdb_cursor *cur) {
   cur->db = db; cur->root = root; cur->cmp = cmp; cur->ctx = ctx;
-  cur->leaf = 0; cur->slot = 0; cur->valid = 0; cur->direction = 0;
+  cur->leaf = 0; cur->slot = 0; cur->valid = 0; cur->direction = 0; cur->leaf_steps = 0;
   if (root == 0) return 0;
   uint32_t pno = root;
+  int depth = 0;
   for (;;) {
+    if (++depth > BT_MAX_DEPTH) return bt_bad(db, "btree too deep");
     uint8_t *page = pdb_page_get(db, pno);
-    if (!page) return -1;
+    if (!page || bt_validate_page(db, page, cmp) != 0) return -1;
     if (page[PDB_BT_TYPE] == PDB_PG_INTERIOR) {
       int i = start ? bt_search(page, start, startlen, cmp, ctx, 1, NULL) : 0;
       uint32_t child;
@@ -573,8 +626,9 @@ int pdb_bt_cursor_open(pdb_db *db, uint32_t root, const uint8_t *start,
     if (slot >= pdb_cell_count(page)) {
       uint32_t nx = pdb_rd32(page + PDB_BT_NEXT);
       while (nx) {
+        if (++cur->leaf_steps > db->page_count) return bt_bad(db, "cyclic leaf chain");
         uint8_t *np = pdb_page_get(db, nx);
-        if (!np) return -1;
+        if (!np || bt_validate_page(db, np, cmp) != 0) return -1;
         if (np[PDB_BT_TYPE] != PDB_PG_LEAF)
           return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "bad leaf link");
         if (pdb_cell_count(np) > 0) { cur->leaf = nx; cur->slot = 0; return 0; }
@@ -591,15 +645,22 @@ int pdb_bt_cursor_next(pdb_cursor *cur, const uint8_t **key, int *klen,
   if (!cur->valid) return 0;
   pdb_db *db = cur->db;
   uint8_t *page = pdb_page_get(db, cur->leaf);
-  if (!page) { cur->valid = 0; return -1; }
+  if (!page || bt_validate_page(db, page, cur->cmp) != 0 ||
+      page[PDB_BT_TYPE] != PDB_PG_LEAF) {
+    if (page && db->last.code != PDB_ERR_CORRUPT) bt_bad(db, "bad leaf page");
+    cur->valid = 0; return -1;
+  }
   int n = pdb_cell_count(page);
   if (cur->slot >= n) {
     /* advance to the next leaf */
     uint32_t nx = pdb_rd32(page + PDB_BT_NEXT);
     for (;;) {
       if (!nx) { cur->valid = 0; return 0; }
+      if (++cur->leaf_steps > db->page_count) {
+        bt_bad(db, "cyclic leaf chain"); cur->valid = 0; return -1;
+      }
       uint8_t *np = pdb_page_get(db, nx);
-      if (!np) { cur->valid = 0; return -1; }
+      if (!np || bt_validate_page(db, np, cur->cmp) != 0) { cur->valid = 0; return -1; }
       if (np[PDB_BT_TYPE] != PDB_PG_LEAF) {
         pdb_fail(db, NULL, PDB_ERR_CORRUPT, "bad leaf link");
         cur->valid = 0;
@@ -637,7 +698,8 @@ int pdb_bt_payload(pdb_cursor *cur, const uint8_t **pay, int *plen,
   if (!cur->valid) return 0;
   pdb_db *db = cur->db;
   uint8_t *page = pdb_page_get(db, cur->leaf);
-  if (!page) return -1;
+  if (!page || bt_validate_page(db, page, cur->cmp) != 0) return -1;
+  if (page[PDB_BT_TYPE] != PDB_PG_LEAF) return bt_bad(db, "bad leaf page");
   if (cur->slot < 0 || cur->slot >= pdb_cell_count(page)) return -1;
   const uint8_t *cell = pdb_cell_at(page, cur->slot);
   const uint8_t *p;
@@ -658,6 +720,7 @@ static int bt_free_subtree(pdb_db *db, uint32_t pno, int *guard) {
     return pdb_fail(db, NULL, PDB_ERR_CORRUPT, "bad page in tree walk");
   uint8_t *page = pdb_page_get(db, pno);
   if (!page) return -1;
+  if (bt_validate_page(db, page, NULL) != 0) return -1;
   int type = page[PDB_BT_TYPE];
   if (type == PDB_PG_LEAF) {
     int n = pdb_cell_count(page);

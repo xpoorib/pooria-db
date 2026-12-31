@@ -27,6 +27,17 @@ int main(void) {
   pdb_db *db = pdb_create(path, 4096, &err);
   if (!db) { printf("create: %s\n", err.msg); return 1; }
   if (pdb_exec(db, "CREATE TABLE t (id Int PRIMARY KEY, v Text);", &err)) { printf("ddl: %s\n", err.msg); return 1; }
+  /* Fail closed until TLS is implemented. Keep the legacy integration checks
+   * below for a future secure transport; they must not run in this build. */
+  pdb_server *disabled = pdb_server_create(db, "127.0.0.1", port, &err);
+  if (!disabled && err.code == PDB_ERR_PERM) {
+    pdb_close(db); unlink(path); unlink(wal);
+    puts("server: plaintext transport disabled (legacy integration requires TLS)");
+    return 0;
+  }
+  if (disabled) pdb_server_destroy(disabled);
+  fprintf(stderr, "FAIL: insecure server must not start\n");
+  return 1;
   pdb_server *bad = pdb_server_create(db, "127.0.0.1", port, &err);
   if (bad || err.code != PDB_ERR_AUTH) { fprintf(stderr, "FAIL: no-user server must be rejected\n"); if (bad) pdb_server_destroy(bad); return 1; }
   if (pdb_user_add(db, "alice", "secret", PDB_ROLE_ADMIN, &err)) { printf("user: %s\n", err.msg); return 1; }

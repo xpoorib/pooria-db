@@ -266,7 +266,7 @@ int pdb_key_cmp(const uint8_t *ka, int kalen, const uint8_t *kb, int kblen,
         if (pa + 4 > kalen || pb + 4 > kblen) return 0;
         uint32_t la = pdb_rd32(ka + pa), lb = pdb_rd32(kb + pb);
         pa += 4; pb += 4;
-        if (pa + (int)la > kalen || pb + (int)lb > kblen) return 0;
+        if (la > (uint32_t)(kalen - pa) || lb > (uint32_t)(kblen - pb)) return 0;
         c = cmp_ordered_bytes(ka + pa, (int)la, kb + pb, (int)lb);
         pa += (int)la; pb += (int)lb;
         break;

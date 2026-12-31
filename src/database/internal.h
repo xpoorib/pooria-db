@@ -222,6 +222,8 @@ struct pdb_db {
   /* transaction state */
   int in_tx;
   int implicit_tx;
+  int wal_failed;                /* commit outcome uncertain; reopen required */
+  int verify_failed;             /* pdb_verify failed; SQL is blocked until it passes */
   uint64_t tx_wal_start;         /* wal offset at tx start (rollback) */
   uint64_t frames_since_ckpt;
   int ckpt_pages;                /* 0 = every commit, <0 = only on close */
@@ -327,6 +329,7 @@ typedef struct {
   int slot;
   int valid;
   int direction;
+  uint32_t leaf_steps;
 } pdb_cursor;
 
 /* Find key. On success *found = 1 and leaf/slot located via cursor. */
@@ -454,6 +457,7 @@ int pdb_sql_run(pdb_db *db, const char *sql,
                 pdb_result *out, pdb_error *err);
 
 /* ---- misc internal ---------------------------------------------------- */
+int  pdb_verify_gate(pdb_db *db, pdb_error *err); /* fail closed after verify failure */
 void pdb_db_free_resources(pdb_db *db); /* close fds, free caches (no flush) */
 int  pdb_ensure_writable(pdb_db *db, pdb_error *err);
 extern int pdb_atexit_registered;

@@ -163,7 +163,12 @@ void pdb_free_names(char **names, int count);
  * name, type, notnull, pk, unique, default. */
 int pdb_columns(pdb_db *db, const char *table, pdb_result *out, pdb_error *err);
 
-/* Walk every structure and check integrity. Returns 0 when sound. */
+/* Run the implemented structural and index/row checks; 0 means no checked
+ * invariant failed, not proof of integrity. On a writable handle this may
+ * checkpoint; use a read-only handle to avoid writes (pending WAL prevents
+ * read-only open). After a failed check the handle refuses SQL statements,
+ * transactions and metadata access until a later pdb_verify passes. See
+ * docs/durability.md for coverage and limitations. */
 int pdb_verify(pdb_db *db, pdb_error *err);
 
 /* Copy a fully-consistent snapshot of src to dst (WAL is applied to src
@@ -189,8 +194,7 @@ void pdb_last_error(const pdb_db *db, pdb_error *err);
 /* ---- server / client (TCP) -------------------------------------------- */
 typedef struct pdb_server pdb_server;
 
-/* Experimental: requires configured users; binds only IPv4 loopback.
- * The protocol is plaintext and is not suitable for untrusted clients. */
+/* Disabled: returns PDB_ERR_PERM until secure transport is implemented. */
 pdb_server *pdb_server_create(pdb_db *db, const char *host, int port,
                               pdb_error *err);
 /* Blocks until pdb_server_stop is called from another thread. */

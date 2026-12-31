@@ -219,20 +219,20 @@ static int cmd_inspect(int argc, char **argv) {
 }
 
 static int cmd_verify(int argc, char **argv) {
-  if (argc < 3) {
-    fprintf(stderr, "usage: pdb verify <file>\n");
+  if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "--read-only") != 0)) {
+    fprintf(stderr, "usage: pdb verify <file> [--read-only]\n");
     return 2;
   }
   pdb_error err;
   pdb_err_clear(&err);
-  pdb_db *db = open_db(argv[2], 1, &err);
+  pdb_db *db = open_db(argv[2], argc != 4, &err);
   if (!db) { print_error(&err); return 1; }
   if (pdb_verify(db, &err) != 0) {
     print_error(&err);
     pdb_close(db);
     return 1;
   }
-  printf("OK: %s passed all integrity checks\n", argv[2]);
+  printf("OK: %s passed implemented integrity checks\n", argv[2]);
   pdb_close(db);
   return 0;
 }

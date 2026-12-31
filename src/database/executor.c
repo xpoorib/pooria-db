@@ -2093,6 +2093,8 @@ int pdb_sql_run(pdb_db *db, const char *sql, const pdb_value *params,
   pdb_error_clear(err);
   if (!db || !sql || !out || !err) return -1;
   memset(out, 0, sizeof(*out));
+  if (db->wal_failed) return pdb_fail(db, err, PDB_ERR_IO, "database requires close and recovery after failed commit");
+  if (pdb_verify_gate(db, err) != 0) return -1;
 
   Node **stmts = NULL;
   int count = 0;
@@ -2129,6 +2131,8 @@ int pdb_exec_params(pdb_db *db, const char *sql, const pdb_value *params,
                     int nparams, pdb_error *err) {
   pdb_error_clear(err);
   if (!db || !sql || !err) return -1;
+  if (db->wal_failed) return pdb_fail(db, err, PDB_ERR_IO, "database requires close and recovery after failed commit");
+  if (pdb_verify_gate(db, err) != 0) return -1;
   Node **stmts = NULL;
   int count = 0;
   pdb_error perr;

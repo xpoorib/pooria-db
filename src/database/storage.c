@@ -89,13 +89,14 @@ static void cache_remove(pdb_db *db, pdb_page *e) {
   db->cache_count--;
 }
 
-static void cache_evict_oldest_clean(pdb_db *db) {
+static int cache_evict_oldest_clean(pdb_db *db) {
   for (pdb_page *e = db->lru_tail; e; e = e->lru_prev) {
     if (!e->dirty && e->pno != 0) {
       cache_remove(db, e);
-      return;
+      return 1;
     }
   }
+  return 0;
 }
 
 /* Read a page from the overlay (committed WAL images) or the file. */
@@ -129,8 +130,10 @@ uint8_t *pdb_page_get(pdb_db *db, uint32_t pno) {
   pdb_page *e = cache_find(db, pno);
   if (e) { lru_touch(db, e); return e->data; }
 
+  /* Dirty pages cannot be evicted before commit. When all pages are dirty,
+   * grow beyond the soft limit instead of spinning forever. */
   while (db->cache_count >= PDB_CACHE_MAX_PAGES)
-    cache_evict_oldest_clean(db);
+    if (!cache_evict_oldest_clean(db)) break;
 
   e = (pdb_page *)calloc(1, sizeof(pdb_page));
   if (!e) { pdb_fail(db, NULL, PDB_ERR_IO, "out of memory"); return NULL; }
@@ -239,8 +242,9 @@ int pdb_storage_sync(pdb_db *db) {
     while (put < db->page_size) {
       ssize_t w = pwrite(db->fd, e->data + put, db->page_size - put,
                          off + (off_t)put);
-      if (w < 0) {
-        if (errno == EINTR) continue;
+      if (w <= 0) {
+        if (w < 0 && errno == EINTR) continue;
+        if (w == 0) errno = EIO;
         free(v.items);
         return pdb_fail(db, NULL, PDB_ERR_IO, "write page %u failed: %s",
                         e->pno, strerror(errno));
@@ -261,23 +265,22 @@ int pdb_storage_sync(pdb_db *db) {
  * entry were never committed since the checkpoint, so they are dropped
  * from the cache entirely and re-read from disk on demand. */
 void pdb_rollback_pages(pdb_db *db) {
-  pdb_page *todo[1024];
-  int n = 0;
-  for (int i = 0; i < PDB_CACHE_BUCKETS; i++)
-    for (pdb_page *e = db->cache[i]; e; e = e->hnext)
+  /* Iterating with a saved next pointer allows removing an arbitrary number
+   * of dirty pages without a fixed-size temporary array. */
+  for (int i = 0; i < PDB_CACHE_BUCKETS; i++) {
+    pdb_page *e = db->cache[i];
+    while (e) {
+      pdb_page *next = e->hnext;
       if (e->dirty && e->pno != 0) {
-        if (n == 1024) break;
-        todo[n++] = e;
+        uint8_t *ov = pdb_ovl_get(db, e->pno);
+        if (ov) {
+          memcpy(e->data, ov, db->page_size);
+          e->dirty = 0;
+        } else {
+          cache_remove(db, e);
+        }
       }
-  /* page 0 is special: always keep it, restore its image */
-  for (int i = 0; i < n; i++) {
-    pdb_page *e = todo[i];
-    uint8_t *ov = pdb_ovl_get(db, e->pno);
-    if (ov) {
-      memcpy(e->data, ov, db->page_size);
-      e->dirty = 0;
-    } else {
-      cache_remove(db, e);
+      e = next;
     }
   }
   /* page 0: restore the committed image (overlay or disk) */
@@ -480,12 +483,6 @@ pdb_db *pdb_open(const char *path, int flags, pdb_error *err) {
     pdb_err_set(err, PDB_ERR_CORRUPT, "bad page size %u in header", ps);
     goto fail;
   }
-  if ((uint64_t)st.st_size % ps != 0) {
-    pdb_err_set(err, PDB_ERR_CORRUPT,
-                "file size %lld is not a multiple of page size %u",
-                (long long)st.st_size, ps);
-    goto fail;
-  }
   db->page_size = ps;
   db->page_count = pdb_rd32(hdr + PDB_H_PAGECOUNT);
   if (db->page_count == 0 || (uint64_t)db->page_count * ps > (uint64_t)st.st_size + (uint64_t)ps) {
@@ -531,7 +528,15 @@ pdb_db *pdb_open(const char *path, int flags, pdb_error *err) {
     pdb_err_set(err, PDB_ERR_IO, "stat '%s' failed: %s", path, strerror(errno));
     goto fail;
   }
-  if (db->page_count * (uint64_t)ps > (uint64_t)st.st_size + (uint64_t)ps) {
+  /* Interrupted checkpoint/replay may leave an incomplete last page. A
+   * committed WAL can repair it; reject an unaligned file after recovery. */
+  if ((uint64_t)st.st_size % ps != 0) {
+    pdb_err_set(err, PDB_ERR_CORRUPT,
+                "file size %lld is not a multiple of page size %u",
+                (long long)st.st_size, ps);
+    goto fail;
+  }
+  if (db->page_count * (uint64_t)ps > (uint64_t)st.st_size) {
     pdb_err_set(err, PDB_ERR_CORRUPT, "page count %u exceeds file", db->page_count);
     goto fail;
   }
@@ -550,6 +555,7 @@ fail:
 
 void pdb_close(pdb_db *db) {
   if (!db) return;
+  if (db->wal_failed) goto done; /* preserve WAL for recovery */
   if (db->in_tx) pdb_tx_rollback(db, NULL);
   else if (!(db->flags & PDB_OPEN_WRITE)) goto done;
   /* checkpoint everything so a clean close leaves no WAL behind */
@@ -562,6 +568,8 @@ done:
 }
 
 int pdb_ensure_writable(pdb_db *db, pdb_error *err) {
+  if (!db) return pdb_fail(NULL, err, PDB_ERR_ARG, "database handle required");
+  if (db->wal_failed) return pdb_fail(db, err, PDB_ERR_IO, "database requires close and recovery after failed commit");
   if (!(db->flags & PDB_OPEN_WRITE))
     return pdb_fail(db, err, PDB_ERR_PERM, "database opened read-only");
   return 0;
